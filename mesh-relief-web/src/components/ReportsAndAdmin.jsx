@@ -250,11 +250,12 @@ setPendingResponders(requestsRes.data || []);
         <div style={{ padding: '1rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#f8fafc' }}>
           <h3>{t.adminSection}</h3>
           <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '0.5rem' }}>
-           <thead>
+      <thead>
   <tr style={{ textAlign: 'left', borderBottom: '1px solid #cbd5e1' }}>
     <th style={{ padding: '0.5rem' }}>User ID</th>
     <th style={{ padding: '0.5rem' }}>Username</th>
     <th style={{ padding: '0.5rem' }}>Role</th>
+    <th style={{ padding: '0.5rem' }}>Status</th>
     <th style={{ padding: '0.5rem' }}>Action</th>
   </tr>
 </thead>
@@ -264,6 +265,17 @@ setPendingResponders(requestsRes.data || []);
     <td style={{ padding: '0.5rem' }}>{u.id}</td>
     <td style={{ padding: '0.5rem' }}>{u.username}</td>
     <td style={{ padding: '0.5rem', fontWeight: 'bold' }}>{u.role}</td>
+    <td style={{
+  padding: '0.5rem',
+  fontWeight: 'bold',
+  color:
+    u.status?.toUpperCase() === 'APPROVED' ? '#16a34a' :
+    u.status?.toUpperCase() === 'PENDING' ? '#d97706' :
+    u.status?.toUpperCase() === 'REJECTED' ? '#dc2626' :
+    '#64748b'
+}}>
+  {u.status || 'N/A'}
+</td>
     <td style={{ padding: '0.5rem' }}>
       {u.role?.toUpperCase() === 'ADMIN' ? (
         <span>Protected</span>

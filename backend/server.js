@@ -1,5 +1,5 @@
 require('dotenv').config({
-  path: require('path').join(__dirname, 'mesh.env')
+  path: require('path').join(__dirname, '.env')
 });
 const express = require('express');
 const http = require('http');
@@ -27,7 +27,7 @@ const pool = new Pool({
 const JWT_SECRET = process.env.JWT_SECRET;
 
 if (!JWT_SECRET) {
-  throw new Error('JWT_SECRET is missing from mesh.env');
+  throw new Error('JWT_SECRET is missing from .env');
 }
 
 // Track active connected field users in memory
@@ -133,53 +133,33 @@ function authorizeRoles(...allowedRoles) {
 }
 // Get registered mesh devices
 
+
 // Get registered mesh devices
 app.get(
   '/api/devices',
   authenticateToken,
+  authorizeRoles(ROLES.ADMIN, ROLES.RESPONDER),
   async (req, res) => {
     try {
-      const role = String(req.user.role || '').toUpperCase();
-
-      let result;
-
-      if (role === 'ADMIN' || role === 'RESPONDER' || role === 'RESCUE_TEAM') {
-        result = await pool.query(`
-          SELECT
-            d.device_id,
-            u.username,
-            d.connectivity_status,
-            d.sync_status,
-            d.pending_messages,
-            d.last_seen
-          FROM devices d
-          LEFT JOIN users u ON d.user_id = u.id
-          ORDER BY d.created_at DESC
-        `);
-      } else if (role === 'FIELD_USER') {
-        result = await pool.query(`
-          SELECT
-            d.device_id,
-            u.username,
-            d.connectivity_status,
-            d.sync_status,
-            d.pending_messages,
-            d.last_seen
-          FROM devices d
-          LEFT JOIN users u ON d.user_id = u.id
-          WHERE d.user_id = $1
-          ORDER BY d.created_at DESC
-        `, [req.user.id]);
-      } else {
-        return res.status(403).json({
-          error: 'Access denied. Insufficient permissions.'
-        });
-      }
+      const result = await pool.query(`
+        SELECT
+          d.device_id,
+          u.username,
+          d.connectivity_status,
+          d.sync_status,
+          d.pending_messages,
+          d.last_seen
+        FROM devices d
+        LEFT JOIN users u ON d.user_id = u.id
+        ORDER BY d.created_at DESC
+      `);
 
       res.json(result.rows);
     } catch (error) {
       console.error('Failed to fetch devices:', error);
-      res.status(500).json({ error: 'Failed to fetch devices.' });
+      res.status(500).json({
+        error: 'Failed to fetch devices.'
+      });
     }
   }
 );
@@ -614,6 +594,32 @@ app.get(
     }
   }
 );
+
+app.get(
+  '/api/contacts',
+  authenticateToken,
+  authorizeRoles(ROLES.ADMIN, ROLES.RESPONDER),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT username, name, role
+         FROM users
+         WHERE UPPER(role) = 'FIELD_USER'
+           AND is_active = TRUE
+           AND UPPER(COALESCE(status, 'APPROVED')) = 'APPROVED'
+         ORDER BY name ASC`
+      );
+
+      res.json(result.rows);
+    } catch (err) {
+      console.error('Failed to fetch contacts:', err);
+      res.status(500).json({
+        error: 'Failed to fetch contacts.'
+      });
+    }
+  }
+);
+
 app.delete(
   '/api/users/:id',
   authenticateToken,
@@ -785,17 +791,30 @@ io.use((socket, next) => {
 // --- SOCKET.IO REAL-TIME & MESH RELAY HANDLING ---
 io.on('connection', (socket) => {
   console.log(`A user connected: ${socket.id}`);
+    // Join authenticated users to their messaging rooms.
+  const user = socket.user;
+  const role = String(user?.role || '').toUpperCase();
+
+  if (
+    user?.username &&
+    ['ADMIN', 'RESPONDER', 'FIELD_USER'].includes(role)
+  ) {
+    socket.username = user.username;
+    socket.role = role;
+
+    socket.join('rescue_room');
+    socket.join(user.username);
+  }
 // Register authenticated field device
 socket.on('register_node', async ({ device_id }) => {
   console.log('register_node event received:', device_id, 'User:', socket.user);
   try {
-    
+
     const user = socket.user;
 
     if (!user || !user.id || !user.username) return;
    const role = String(user.role || '').toUpperCase();
-
-if (!['ADMIN', 'RESPONDER', 'RESCUE_TEAM', 'FIELD_USER'].includes(role)) {
+if (!['ADMIN', 'RESPONDER', 'FIELD_USER'].includes(role)) {
   return;
 }
     if (!device_id) return;
@@ -831,68 +850,239 @@ if (!['ADMIN', 'RESPONDER', 'RESCUE_TEAM', 'FIELD_USER'].includes(role)) {
 });
 
   // 2. Handle incoming chat & SOS messages
-  socket.on('send_message', async (data) => {
- const {
-  sender,
-  recipient,
-  content,
-  message_type,
-  client_msg_id,
-  is_mesh,
-  latitude,
-  longitude
-} = data;
-    const targetRecipient = recipient || 'rescue_room';
 
-    try {
-      const saved = await pool.query(
-      `INSERT INTO messages
-(sender, recipient, content, message_type, client_msg_id, is_mesh, latitude, longitude)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING *`,
-[
-  sender,
-  targetRecipient,
-  content,
-  message_type || 'CHAT',
-  client_msg_id || null,
-  is_mesh || false,
-  latitude ?? null,
-  longitude ?? null
-]
+socket.on('send_message', async (data = {}) => {
+  try {
+    const user = socket.user;
+    const role = String(user?.role || '').toUpperCase();
+
+    if (
+      !user?.username ||
+      !['ADMIN', 'RESPONDER', 'FIELD_USER'].includes(role)
+    ) {
+      return;
+    }
+
+    const sender = user.username;
+    const content = String(data.content || '').trim();
+    const targetRecipient = String(
+      data.recipient || 'rescue_room'
+    ).trim();
+
+    const messageType = String(
+      data.message_type || 'CHAT'
+    ).toUpperCase();
+
+    if (!content) return;
+
+    if (
+      !['CHAT', 'SOS', 'MEDICAL_REQUEST', 'RESCUE_INSTRUCTION'].includes(messageType)
+    ) {
+      return;
+    }
+
+    // Only Field Users can send SOS and Medical Requests.
+    if (
+      ['SOS', 'MEDICAL_REQUEST'].includes(messageType) &&
+      role !== 'FIELD_USER'
+    ) {
+      return;
+    }
+
+    // Only Admins and Responders can issue Rescue Instructions.
+    if (
+      messageType === 'RESCUE_INSTRUCTION' &&
+      !['ADMIN', 'RESPONDER'].includes(role)
+    ) {
+      return;
+    }
+
+    // Field Users can only send messages to the Rescue Team.
+    if (
+      role === 'FIELD_USER' &&
+      targetRecipient !== 'rescue_room'
+    ) {
+      return;
+    }
+
+    // Admins and Responders can message only active Field Users directly.
+    if (
+      ['ADMIN', 'RESPONDER'].includes(role) &&
+      targetRecipient !== 'rescue_room'
+    ) {
+      const recipientResult = await pool.query(
+        `SELECT username
+         FROM users
+         WHERE username = $1
+           AND UPPER(role) = 'FIELD_USER'
+           AND is_active = TRUE
+           AND UPPER(COALESCE(status, 'APPROVED')) = 'APPROVED'`,
+        [targetRecipient]
       );
 
-      const messagePayload = saved.rows[0];
-
-      if (targetRecipient === 'rescue_room') {
-        io.to('rescue_room').emit('receive_message', messagePayload);
-      } else {
-        io.to(targetRecipient).emit('receive_message', messagePayload);
-        io.to('rescue_room').emit('receive_message', messagePayload); // keep dashboard updated
-      }
-    } catch (err) {
-      console.error("Failed to save/broadcast message:", err);
+      if (recipientResult.rows.length === 0) return;
     }
-  });
 
-  // 3. Offline Store-and-Forward Sync
+    const saved = await pool.query(
+      `INSERT INTO messages
+       (sender, recipient, content, message_type,
+        client_msg_id, is_mesh, latitude, longitude)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING *`,
+      [
+        sender,
+        targetRecipient,
+        content,
+        messageType,
+        data.client_msg_id || null,
+        data.is_mesh || false,
+        data.latitude ?? null,
+        data.longitude ?? null
+      ]
+    );
+
+    const messagePayload = saved.rows[0];
+
+    if (targetRecipient === 'rescue_room') {
+      io.to('rescue_room').emit('receive_message', messagePayload);
+    } else {
+      io.to(targetRecipient).emit('receive_message', messagePayload);
+      io.to('rescue_room').emit('receive_message', messagePayload);
+    }
+
+  } catch (err) {
+    console.error('Failed to save/broadcast message:', err);
+  }
+});
+
+
   socket.on('sync_offline_messages', async (offlineQueue) => {
-    if (!Array.isArray(offlineQueue) || offlineQueue.length === 0) return;
+  try {
+    const sender = socket.user?.username;
+    const role = String(socket.user?.role || '').toUpperCase();
+
+    if (
+      !sender ||
+      !['ADMIN', 'RESPONDER', 'FIELD_USER'].includes(role) ||
+      !Array.isArray(offlineQueue)
+    ) {
+      return;
+    }
 
     for (const msg of offlineQueue) {
       try {
+        const content = String(msg.content || '').trim();
+        const targetRecipient = String(
+          msg.recipient || 'rescue_room'
+        ).trim();
+
+        const messageType = String(
+          msg.message_type || 'CHAT'
+        ).toUpperCase();
+
+        if (!content) continue;
+
+       if (![
+  'CHAT',
+  'SOS',
+  'MEDICAL_REQUEST',
+  'RESCUE_INSTRUCTION'
+].includes(messageType)) {
+  continue;
+}
+// Only Admins and Responders can send Rescue Instructions.
+if (
+  messageType === 'RESCUE_INSTRUCTION' &&
+  !['ADMIN', 'RESPONDER'].includes(role)
+) {
+  continue;
+}
+        // Only Field Users can send SOS requests.
+        if (
+          ['SOS', 'MEDICAL_REQUEST'].includes(messageType) &&
+          role !== 'FIELD_USER'
+        ) {
+          continue;
+        }
+
+        // Field Users can only send to rescue_room.
+        if (
+          role === 'FIELD_USER' &&
+          targetRecipient !== 'rescue_room'
+        ) {
+          continue;
+        }
+
+        // Admins and Responders can directly message active Field Users.
+        if (
+          role !== 'FIELD_USER' &&
+          targetRecipient !== 'rescue_room'
+        ) {
+          const recipientResult = await pool.query(
+            `SELECT username
+             FROM users
+             WHERE username = $1
+               AND UPPER(role) = 'FIELD_USER'
+               AND is_active = TRUE`,
+            [targetRecipient]
+          );
+
+          if (recipientResult.rows.length === 0) continue;
+        }
+
+        const latitude =
+          msg.latitude == null ? null : Number(msg.latitude);
+
+        const longitude =
+          msg.longitude == null ? null : Number(msg.longitude);
+
+        if (
+          (latitude !== null &&
+            (!Number.isFinite(latitude) ||
+             latitude < -90 || latitude > 90)) ||
+          (longitude !== null &&
+            (!Number.isFinite(longitude) ||
+             longitude < -180 || longitude > 180))
+        ) {
+          continue;
+        }
+
         const saved = await pool.query(
-          'INSERT INTO messages (sender, recipient, content, is_mesh) VALUES ($1, $2, $3, $4) RETURNING *',
-          [msg.sender, msg.recipient || 'rescue_room', msg.content, true]
+          `INSERT INTO messages
+           (sender, recipient, content, message_type,
+            client_msg_id, is_mesh, latitude, longitude)
+           VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)
+           RETURNING *`,
+          [
+            sender,
+            targetRecipient,
+            content,
+            messageType,
+            msg.client_msg_id || null,
+            latitude,
+            longitude
+          ]
         );
-        io.to('rescue_room').emit('receive_message', saved.rows[0]);
+
+        const message = saved.rows[0];
+
+        if (targetRecipient === 'rescue_room') {
+          io.to('rescue_room').emit('receive_message', message);
+        } else {
+          io.to(targetRecipient).emit('receive_message', message);
+          io.to('rescue_room').emit('receive_message', message);
+        }
+
       } catch (err) {
-        console.error("Error syncing offline message:", err);
+        console.error('Error syncing offline message:', err);
       }
     }
-  });
 
- 
+  } catch (err) {
+    console.error('Offline sync failed:', err);
+  }
+});
+
 socket.on('disconnect', async () => {
   console.log(`User disconnected: ${socket.id}`);
 

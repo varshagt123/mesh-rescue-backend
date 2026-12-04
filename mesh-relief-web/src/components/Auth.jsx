@@ -133,22 +133,7 @@ const handleSubmit = async (e) => {
       setIsResponderRequest(false);
       setOrganization('');
 
-    } else if (isRegister) {
-      const res = await API.post('/register', {
-        name: form.name.trim(),
-        username: form.username.trim(),
-        email: form.email.trim(),
-        phone: form.phone.trim(),
-        password: form.password,
-        role: 'FIELD_USER'
-      });
-
-      localStorage.setItem('token', res.data.token);
-      localStorage.setItem('username', res.data.user.username);
-      localStorage.setItem('role', res.data.user.role);
-      onLoginSuccess(res.data.user);
-
-    } else {
+  } else {
       const res = await API.post('/login', {
         username: form.username.trim(),
         password: form.password
@@ -369,7 +354,7 @@ const handleSubmit = async (e) => {
               </button>
             </div>
 
-        
+
           </>
         )}
 
@@ -412,30 +397,7 @@ const handleSubmit = async (e) => {
         : 'Login')}
         </button>
 
-        <p style={{
-          textAlign: 'center',
-          marginTop: '20px',
-          fontSize: '14px'
-        }}>
-          {isRegister
-            ? 'Already have an account?'
-            : "Don't have an account?"}
-          {' '}
 
-          <button
-            type="button"
-            onClick={() => switchMode(!isRegister)}
-            style={{
-              border: 'none',
-              background: 'none',
-              color: '#2563eb',
-              cursor: 'pointer',
-              fontWeight: 'bold'
-            }}
-          >
-            {isRegister ? 'Login' : 'Register'}
-          </button>
-        </p>
         {!isRegister && (
   <p style={{ textAlign: 'center', marginTop: '12px' }}>
     Are you a rescue team member?{' '}

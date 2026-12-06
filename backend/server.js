@@ -166,8 +166,6 @@ app.get(
 
 // --- REST API ENDPOINTS ---
 
-
-// FIELD USER REGISTRATION
 // FIELD USER REGISTRATION
 app.post('/api/register', async (req, res) => {
   const { name, username, email, phone, password } = req.body;
@@ -562,6 +560,7 @@ app.get('/api/messages', authenticateToken, async (req, res) => {
     res.status(500).json({ error: "Failed to fetch messages." });
   }
 });
+
 app.get(
   '/api/users',
   authenticateToken,
@@ -594,6 +593,82 @@ app.get(
     }
   }
 );
+
+
+// ADMIN: ACTIVATE / DEACTIVATE USER
+app.patch(
+  '/api/users/:id/status',
+  authenticateToken,
+  authorizeRoles(ROLES.ADMIN),
+  async (req, res) => {
+    try {
+      const userId = Number(req.params.id);
+      const { is_active } = req.body;
+
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: 'Invalid user ID.' });
+      }
+
+      if (typeof is_active !== 'boolean') {
+        return res.status(400).json({
+          error: 'is_active must be true or false.'
+        });
+      }
+
+      // Find the user
+      const userResult = await pool.query(
+        'SELECT id, role, status FROM users WHERE id = $1',
+        [userId]
+      );
+
+      if (userResult.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found.' });
+      }
+
+      const user = userResult.rows[0];
+
+      // Protect Admin accounts
+      if (String(user.role).toUpperCase() === 'ADMIN') {
+        return res.status(403).json({
+          error: 'Admin accounts cannot be deactivated.'
+        });
+      }
+
+      // Do not activate pending or rejected Responders
+      if (
+        is_active &&
+        String(user.role).toUpperCase() === 'RESPONDER' &&
+        String(user.status).toUpperCase() !== 'APPROVED'
+      ) {
+        return res.status(400).json({
+          error: 'Only approved Responders can be activated.'
+        });
+      }
+
+      const result = await pool.query(
+        `UPDATE users
+         SET is_active = $1
+         WHERE id = $2
+         RETURNING id, username, role, status, is_active`,
+        [is_active, userId]
+      );
+
+      return res.json({
+        message: is_active
+          ? 'User activated successfully.'
+          : 'User deactivated successfully.',
+        user: result.rows[0]
+      });
+
+    } catch (err) {
+      console.error('User activation update failed:', err);
+      return res.status(500).json({
+        error: 'Failed to update user status.'
+      });
+    }
+  }
+);
+
 
 app.get(
   '/api/contacts',

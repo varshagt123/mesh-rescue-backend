@@ -155,6 +155,37 @@ function ReportsAndAdmin({
     }
   };
 
+  const handleToggleUserStatus = async (user) => {
+  const newStatus = !user.is_active;
+
+  const action = newStatus ? 'activate' : 'deactivate';
+
+  const confirmed = window.confirm(
+    `Are you sure you want to ${action} ${user.username}?`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    const res = await API.patch(`/users/${user.id}/status`, {
+      is_active: newStatus,
+    });
+
+    setUsersList((prev) =>
+      prev.map((item) =>
+        item.id === user.id
+          ? { ...item, is_active: newStatus }
+          : item
+      )
+    );
+
+    alert(res.data.message);
+  } catch (err) {
+    console.error('User status update failed:', err);
+    alert(err.response?.data?.error || 'Failed to update user status.');
+  }
+};
+
   const handleResponderAction = async (responderId, action) => {
     try {
       await API.put(`/responder/${action}/${responderId}`);
@@ -562,25 +593,42 @@ function ReportsAndAdmin({
                           {u.status || 'N/A'}
                         </td>
 
-                        <td style={{ padding: '0.5rem' }}>
-                          {u.role?.toUpperCase() === 'ADMIN' ? (
-                            <span>Protected</span>
-                          ) : (
-                            <button
-                              onClick={() => handleDeleteUser(u)}
-                              style={{
-                                background: '#dc2626',
-                                color: 'white',
-                                border: 'none',
-                                padding: '6px 12px',
-                                borderRadius: '5px',
-                                cursor: 'pointer'
-                              }}
-                            >
-                              Delete
-                            </button>
-                          )}
-                        </td>
+<td style={{ padding: '0.5rem' }}>
+  {u.role?.toUpperCase() === 'ADMIN' ? (
+    <span>Protected</span>
+  ) : (
+    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+      <button
+        onClick={() => handleToggleUserStatus(u)}
+        style={{
+          background: u.is_active ? '#d97706' : '#16a34a',
+          color: 'white',
+          border: 'none',
+          padding: '6px 12px',
+          borderRadius: '5px',
+          cursor: 'pointer'
+        }}
+      >
+        {u.is_active ? 'Deactivate' : 'Activate'}
+      </button>
+
+      <button
+        onClick={() => handleDeleteUser(u)}
+        style={{
+          background: '#dc2626',
+          color: 'white',
+          border: 'none',
+          padding: '6px 12px',
+          borderRadius: '5px',
+          cursor: 'pointer'
+        }}
+      >
+        Delete
+      </button>
+    </div>
+  )}
+</td>
+
                       </tr>
                     ))
                   )}

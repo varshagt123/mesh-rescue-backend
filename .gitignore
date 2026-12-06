@@ -3,3 +3,11 @@ node_modules/
 mesh.env
 dist/
 .DS_Store
+
+# Android
+.gradle/
+**/build/
+local.properties
+*.keystore
+*.jks
+.idea/

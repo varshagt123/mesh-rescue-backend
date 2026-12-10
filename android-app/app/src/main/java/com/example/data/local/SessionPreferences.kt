@@ -1,3 +1,4 @@
+
 package com.example.data.local
 
 import android.content.Context
@@ -10,7 +11,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "rescuelink_session")
+private val Context.dataStore: DataStore<Preferences> by
+preferencesDataStore(name = "rescuelink_session")
 
 class SessionPreferences(private val context: Context) {
 
@@ -18,31 +20,56 @@ class SessionPreferences(private val context: Context) {
         val LOGGED_IN_USER_ID = stringPreferencesKey("logged_in_user_id")
         val IS_OFFLINE_MODE = booleanPreferencesKey("is_offline_mode")
         val DEVICE_ID = stringPreferencesKey("persistent_device_id")
+        val AUTH_TOKEN = stringPreferencesKey("auth_token")
     }
 
-    val loggedInUserId: Flow<String?> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LOGGED_IN_USER_ID]
-    }
+    val loggedInUserId: Flow<String?> =
+        context.dataStore.data.map { prefs ->
+            prefs[Keys.LOGGED_IN_USER_ID]
+        }
 
-    val isOfflineMode: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[Keys.IS_OFFLINE_MODE] ?: false
+    val isOfflineMode: Flow<Boolean> =
+        context.dataStore.data.map { prefs ->
+            prefs[Keys.IS_OFFLINE_MODE] ?: false
+        }
+
+    // Backend JWT token
+    val authToken: Flow<String?> =
+        context.dataStore.data.map { prefs ->
+            prefs[Keys.AUTH_TOKEN]
+        }
+
+    suspend fun setAuthToken(token: String?) {
+        context.dataStore.edit { prefs ->
+            if (token.isNullOrBlank()) {
+                prefs.remove(Keys.AUTH_TOKEN)
+            } else {
+                prefs[Keys.AUTH_TOKEN] = token
+            }
+        }
     }
 
     suspend fun getOrCreateDeviceId(): String {
         var existing: String? = null
+
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.DEVICE_ID]
+
             if (!current.isNullOrBlank()) {
                 existing = current
             } else {
-                val generated = "RL-" + java.util.UUID.randomUUID().toString()
-                    .replace("-", "")
-                    .take(4)
-                    .uppercase()
+                val generated = "RL-" +
+                        java.util.UUID.randomUUID()
+                            .toString()
+                            .replace("-", "")
+                            .take(4)
+                            .uppercase()
+
                 prefs[Keys.DEVICE_ID] = generated
                 existing = generated
             }
         }
+
         return existing ?: "RL-0001"
     }
 

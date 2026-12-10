@@ -11,3 +11,5 @@ local.properties
 *.keystore
 *.jks
 .idea/
+android-app - backup/
+android-app.zip

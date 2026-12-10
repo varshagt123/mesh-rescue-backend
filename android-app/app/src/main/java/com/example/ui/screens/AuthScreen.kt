@@ -1,3 +1,4 @@
+
 package com.example.ui.screens
 
 import androidx.compose.foundation.Image
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -67,14 +67,15 @@ import com.example.ui.theme.TealPrimary
 fun AuthScreen(
     authError: String?,
     onLogin: (String, String) -> Unit,
-    onRegister: (String, String, String, String) -> Unit,
+    onRegister: (String, String, String, String, String) -> Unit,
     onContinueDemo: () -> Unit,
     onClearError: () -> Unit
 ) {
     var isRegisterMode by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf("") }
+    var email by rememberSaveable { mutableStateOf("") }
     var phone by rememberSaveable { mutableStateOf("") }
-    var identifier by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
@@ -106,7 +107,9 @@ fun AuthScreen(
             style = MaterialTheme.typography.headlineMedium,
             color = DeepNavy
         )
+
         Spacer(modifier = Modifier.height(4.dp))
+
         Text(
             text = "Stay Connected. Stay Safe.",
             style = MaterialTheme.typography.bodyMedium,
@@ -116,7 +119,6 @@ fun AuthScreen(
 
         Spacer(modifier = Modifier.height(28.dp))
 
-        // Clean Segmented Toggle for Sign In / Register
         Surface(
             color = MutedSurface,
             shape = RoundedCornerShape(14.dp),
@@ -138,6 +140,7 @@ fun AuthScreen(
                         .weight(1f)
                         .testTag("auth_tab_signin")
                 )
+
                 AuthModeTab(
                     label = "Register",
                     selected = isRegisterMode,
@@ -166,7 +169,10 @@ fun AuthScreen(
                     text = authError,
                     style = MaterialTheme.typography.bodySmall,
                     color = EmergencyRed,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    modifier = Modifier.padding(
+                        horizontal = 14.dp,
+                        vertical = 10.dp
+                    )
                 )
             }
         }
@@ -183,9 +189,18 @@ fun AuthScreen(
         if (isRegisterMode) {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it; onClearError() },
+                onValueChange = {
+                    name = it
+                    onClearError()
+                },
                 label = { Text("Full Name") },
-                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = NavySecondary) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Person,
+                        contentDescription = null,
+                        tint = NavySecondary
+                    )
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 colors = fieldColors,
@@ -193,14 +208,77 @@ fun AuthScreen(
                     .fillMaxWidth()
                     .testTag("register_name_input")
             )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = username,
+                onValueChange = {
+                    username = it
+                    onClearError()
+                },
+                label = { Text("Username") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.AlternateEmail,
+                        contentDescription = null,
+                        tint = NavySecondary
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = fieldColors,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("register_username_input")
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = email,
+                onValueChange = {
+                    email = it
+                    onClearError()
+                },
+                label = { Text("Email Address") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.AlternateEmail,
+                        contentDescription = null,
+                        tint = NavySecondary
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email
+                ),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = fieldColors,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("register_email_input")
+            )
+
             Spacer(modifier = Modifier.height(12.dp))
 
             OutlinedTextField(
                 value = phone,
-                onValueChange = { phone = it; onClearError() },
+                onValueChange = {
+                    phone = it
+                    onClearError()
+                },
                 label = { Text("Phone Number") },
-                leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null, tint = NavySecondary) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Phone,
+                        contentDescription = null,
+                        tint = NavySecondary
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Phone
+                ),
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 colors = fieldColors,
@@ -208,40 +286,77 @@ fun AuthScreen(
                     .fillMaxWidth()
                     .testTag("register_phone_input")
             )
+
+            Spacer(modifier = Modifier.height(12.dp))
+        } else {
+            OutlinedTextField(
+                value = username,
+                onValueChange = {
+                    username = it
+                    onClearError()
+                },
+                label = { Text("Username") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.AlternateEmail,
+                        contentDescription = null,
+                        tint = NavySecondary
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = fieldColors,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("auth_identifier_input")
+            )
+
             Spacer(modifier = Modifier.height(12.dp))
         }
 
         OutlinedTextField(
-            value = identifier,
-            onValueChange = { identifier = it; onClearError() },
-            label = { Text("Email or Username") },
-            leadingIcon = { Icon(Icons.Outlined.AlternateEmail, contentDescription = null, tint = NavySecondary) },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = fieldColors,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("auth_identifier_input")
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        OutlinedTextField(
             value = password,
-            onValueChange = { password = it; onClearError() },
+            onValueChange = {
+                password = it
+                onClearError()
+            },
             label = { Text("Password") },
-            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = NavySecondary) },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = NavySecondary
+                )
+            },
             trailingIcon = {
-                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                IconButton(
+                    onClick = {
+                        passwordVisible = !passwordVisible
+                    }
+                ) {
                     Icon(
-                        imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                        imageVector = if (passwordVisible) {
+                            Icons.Default.VisibilityOff
+                        } else {
+                            Icons.Default.Visibility
+                        },
+                        contentDescription = if (passwordVisible) {
+                            "Hide password"
+                        } else {
+                            "Show password"
+                        },
                         tint = NavySecondary
                     )
                 }
             },
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = if (passwordVisible) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password
+            ),
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             colors = fieldColors,
@@ -255,9 +370,15 @@ fun AuthScreen(
         Button(
             onClick = {
                 if (isRegisterMode) {
-                    onRegister(name, phone, identifier, password)
+                    onRegister(
+                        name,
+                        username,
+                        email,
+                        phone,
+                        password
+                    )
                 } else {
-                    onLogin(identifier, password)
+                    onLogin(username, password)
                 }
             },
             shape = RoundedCornerShape(14.dp),
@@ -271,7 +392,11 @@ fun AuthScreen(
                 .testTag("auth_submit_button")
         ) {
             Text(
-                text = if (isRegisterMode) "Create Local Account" else "Sign In",
+                text = if (isRegisterMode) {
+                    "Create Account"
+                } else {
+                    "Sign In"
+                },
                 style = MaterialTheme.typography.labelLarge
             )
         }
@@ -282,13 +407,21 @@ fun AuthScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
-            HorizontalDivider(modifier = Modifier.weight(1f), color = SubtleBorder)
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = SubtleBorder
+            )
+
             Text(
                 text = "  OR  ",
                 style = MaterialTheme.typography.labelSmall,
                 color = NavySecondary
             )
-            HorizontalDivider(modifier = Modifier.weight(1f), color = SubtleBorder)
+
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = SubtleBorder
+            )
         }
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -296,7 +429,9 @@ fun AuthScreen(
         OutlinedButton(
             onClick = onContinueDemo,
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = DeepNavy),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = DeepNavy
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
@@ -311,7 +446,7 @@ fun AuthScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         Text(
-            text = "All accounts and messages are stored locally on this device for offline demonstration.",
+            text = "Your account is managed securely by the RescueLink server. Messages are stored locally for offline communication.",
             style = MaterialTheme.typography.bodySmall,
             color = NavySecondary
         )

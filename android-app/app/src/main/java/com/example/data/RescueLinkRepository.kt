@@ -10,8 +10,13 @@ import com.example.data.local.SeenPacketEntity
 import com.example.data.local.SessionPreferences
 import com.example.data.local.SosAlertEntity
 import com.example.data.local.UserAccountEntity
+import com.example.data.remote.ApiErrorResponse
+import com.example.data.remote.LoginRequest
+import com.example.data.remote.RegisterRequest
+import com.example.data.remote.RetrofitClient
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
-
 class RescueLinkRepository(
     private val dao: RescueLinkDao,
     private val sessionPreferences: SessionPreferences
@@ -40,36 +45,121 @@ class RescueLinkRepository(
     suspend fun setOfflineMode(offline: Boolean) =
         sessionPreferences.setOfflineMode(offline)
 
-    suspend fun login(identifier: String, password: String): UserAccountEntity? {
-        return dao.authenticateUser(identifier.trim(), password)
-    }
+    // REAL LOGIN: Authenticate using the Node.js backend.
+    suspend fun login(identifier: String, password: String): UserAccountEntity {
+        val response = RetrofitClient.authApi.login(
+            LoginRequest(
+                username = identifier.trim(),
+                password = password
+            )
+        )
 
-    suspend fun register(name: String, phone: String, emailOrUsername: String, password: String): Result<UserAccountEntity> {
-        val trimmedId = emailOrUsername.trim()
-        if (dao.findUserByIdentifier(trimmedId) != null) {
-            return Result.failure(IllegalArgumentException("An account with this email or username already exists."))
+        if (!response.isSuccessful) {
+            throw IllegalArgumentException(
+                readApiError(response.errorBody()?.string())
+            )
         }
-        val uniqueId = "RL-${(1000..9999).random()}-${('A'..'Z').random()}"
+
+        val result = response.body()
+            ?: throw IllegalStateException("Empty response from server.")
+
+        sessionPreferences.setAuthToken(result.token)
+
         val user = UserAccountEntity(
-            uniqueUserId = uniqueId,
-            name = name.trim(),
-            emailOrUsername = trimmedId,
-            phoneNumber = phone.trim(),
-            password = password,
+            uniqueUserId = "SERVER-${result.user.id}",
+            name = result.user.name ?: result.user.username,
+            emailOrUsername = result.user.username,
+            phoneNumber = result.user.phone ?: "",
+            password = "",
             isDemo = false
         )
+
         dao.insertUser(user)
-        seedDefaultEmergencyContactsIfNeeded(uniqueId)
-        return Result.success(user)
+        seedDefaultEmergencyContactsIfNeeded(user.uniqueUserId)
+
+        return user
     }
 
+    // REAL REGISTRATION: Create a Field User through the backend.
+    suspend fun register(
+        name: String,
+        username: String,
+        email: String,
+        phone: String,
+        password: String
+    ): Result<UserAccountEntity> {
+        return try {
+            val response = RetrofitClient.authApi.register(
+                RegisterRequest(
+                    name = name.trim(),
+                    username = username.trim(),
+                    email = email.trim(),
+                    phone = phone.trim(),
+                    password = password
+                )
+            )
+
+            if (!response.isSuccessful) {
+                throw IllegalArgumentException(
+                    readApiError(response.errorBody()?.string())
+                )
+            }
+
+            val result = response.body()
+                ?: throw IllegalStateException("Empty response from server.")
+
+            sessionPreferences.setAuthToken(result.token)
+
+            val user = UserAccountEntity(
+                uniqueUserId = "SERVER-${result.user.id}",
+                name = result.user.name ?: result.user.username,
+                emailOrUsername = result.user.username,
+                phoneNumber = result.user.phone ?: "",
+                password = "",
+                isDemo = false
+            )
+
+            dao.insertUser(user)
+            seedDefaultEmergencyContactsIfNeeded(user.uniqueUserId)
+
+            Result.success(user)
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    // Read error messages returned by the backend.
+    private fun readApiError(errorBody: String?): String {
+        if (errorBody.isNullOrBlank()) {
+            return "Request failed. Please try again."
+        }
+
+        return try {
+            val moshi = Moshi.Builder()
+                .add(KotlinJsonAdapterFactory())
+                .build()
+
+            val adapter = moshi.adapter(ApiErrorResponse::class.java)
+
+            adapter.fromJson(errorBody)?.error
+                ?: "Request failed. Please try again."
+        } catch (error: Exception) {
+            "Request failed. Please check your details and try again."
+        }
+    }
+
+    // DEMO LOGIN: Remains completely local.
     suspend fun getOrCreateDemoUser(): UserAccountEntity {
+        sessionPreferences.setAuthToken(null)
+
         val demoId = "RL-DEMO-01"
         val existing = dao.getUserByUniqueId(demoId)
+
         if (existing != null) {
             seedDefaultEmergencyContactsIfNeeded(demoId)
             return existing
         }
+
         val demoUser = UserAccountEntity(
             uniqueUserId = demoId,
             name = "Alex Rivera",
@@ -78,8 +168,10 @@ class RescueLinkRepository(
             password = "demo",
             isDemo = true
         )
+
         dao.insertUser(demoUser)
         seedDefaultEmergencyContactsIfNeeded(demoId)
+
         return demoUser
     }
 
@@ -87,7 +179,12 @@ class RescueLinkRepository(
         dao.updateUser(user)
     }
 
-    suspend fun addEmergencyContact(ownerUserId: String, name: String, phone: String, relation: String) {
+    suspend fun addEmergencyContact(
+        ownerUserId: String,
+        name: String,
+        phone: String,
+        relation: String
+    ) {
         dao.insertEmergencyContact(
             EmergencyContactEntity(
                 ownerUserId = ownerUserId,
@@ -104,23 +201,52 @@ class RescueLinkRepository(
 
     suspend fun insertMessage(message: MessageEntity): Long {
         val id = dao.insertMessage(message)
-        dao.updateConversationLastMessage(message.conversationId, message.content, message.timestamp)
+
+        dao.updateConversationLastMessage(
+            message.conversationId,
+            message.content,
+            message.timestamp
+        )
+
         return id
     }
 
-    suspend fun updateMessageDelivery(messageId: Int, status: String, retryCount: Int, hopPath: String) {
+    suspend fun updateMessageDelivery(
+        messageId: Int,
+        status: String,
+        retryCount: Int,
+        hopPath: String
+    ) {
         dao.updateMessageDelivery(messageId, status, retryCount, hopPath)
     }
-
+    suspend fun updateMessageDeliveryByUuid(
+        messageUuid: String,
+        status: String,
+        hopPath: String
+    ) {
+        dao.updateMessageDeliveryByUuid(
+            messageUuid,
+            status,
+            hopPath
+        )
+    }
     suspend fun getPendingOutboundMessages(): List<MessageEntity> =
         dao.getPendingOutboundMessages()
 
-    suspend fun clearUnread(conversationId: String) = dao.clearUnreadCount(conversationId)
+    suspend fun clearUnread(conversationId: String) =
+        dao.clearUnreadCount(conversationId)
 
-    suspend fun insertSosAlert(alert: SosAlertEntity): Long = dao.insertSosAlert(alert)
+    suspend fun insertSosAlert(alert: SosAlertEntity): Long =
+        dao.insertSosAlert(alert)
 
-    suspend fun updateSosAlertDelivery(alertId: Int, status: String, retryCount: Int, hopPath: String) =
+    suspend fun updateSosAlertDelivery(
+        alertId: Int,
+        status: String,
+        retryCount: Int,
+        hopPath: String
+    ) {
         dao.updateSosAlertDelivery(alertId, status, retryCount, hopPath)
+    }
 
     suspend fun getPendingSosAlerts(): List<SosAlertEntity> =
         dao.getPendingSosAlerts()
@@ -131,8 +257,10 @@ class RescueLinkRepository(
     suspend fun recordSeenPacket(packetUuid: String) =
         dao.recordSeenPacket(SeenPacketEntity(packetUuid = packetUuid))
 
+    // Existing offline demo conversations and messages.
     suspend fun seedInitialDemoDataIfNeeded() {
         val now = System.currentTimeMillis()
+
         if (dao.getConversationCount() == 0) {
             val convs = listOf(
                 ConversationEntity(
@@ -180,6 +308,7 @@ class RescueLinkRepository(
                     isOnline = true
                 )
             )
+
             convs.forEach { dao.insertConversation(it) }
 
             val initialMessages = listOf(
@@ -258,6 +387,7 @@ class RescueLinkRepository(
                     status = DeliveryStatus.DELIVERED_TO_RECIPIENT
                 )
             )
+
             initialMessages.forEach { dao.insertMessage(it) }
         }
 
@@ -288,6 +418,7 @@ class RescueLinkRepository(
                     relation = "Sister"
                 )
             )
+
             dao.insertEmergencyContact(
                 EmergencyContactEntity(
                     ownerUserId = ownerUserId,

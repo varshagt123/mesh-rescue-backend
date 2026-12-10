@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
-
+import com.example.data.remote.SocketManager
 @OptIn(ExperimentalCoroutinesApi::class)
 class RescueLinkViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -83,6 +83,20 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
     private var localPersistentDeviceId: String = "RL-0000"
 
     init {
+        SocketManager.setOnMessageReceived { payload ->
+            viewModelScope.launch {
+                handleServerMessage(payload)
+            }
+        }
+        viewModelScope.launch {
+            sessionPreferences.authToken.collect { token ->
+                if (!token.isNullOrBlank()) {
+                    SocketManager.connect(token)
+                } else {
+                    SocketManager.disconnect()
+                }
+            }
+        }
         viewModelScope.launch {
             localPersistentDeviceId = sessionPreferences.getOrCreateDeviceId()
             meshManager.updateLocalIdentity(localPersistentDeviceId, currentUser.value?.name ?: "RescueLink")
@@ -105,7 +119,75 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
         observeDiscoveredPeersForAutoRetry()
         startAutomaticStoreAndForwardLoop()
     }
+    private suspend fun handleServerMessage(payload: org.json.JSONObject) {
+        val sender = payload.optString("sender").trim()
+        val content = payload.optString("content").trim()
 
+        if (sender.isBlank() || content.isBlank()) return
+
+        val myUsername = currentUser.value?.emailOrUsername.orEmpty()
+        if (sender.equals(myUsername, ignoreCase = true)) return
+
+        val recipient = payload.optString("recipient").trim()
+
+        if (
+            recipient.isNotBlank() &&
+            !recipient.equals("rescue_room", ignoreCase = true) &&
+            !recipient.equals(myUsername, ignoreCase = true)
+        ) {
+            return
+        }
+
+// Ignore private messages addressed to another user.
+
+
+        if (
+            recipient.isNotBlank() &&
+            !recipient.equals("rescue_room", ignoreCase = true) &&
+            !recipient.equals(myUsername, ignoreCase = true)
+        ) {
+            return
+        }
+
+        val messageId = payload.optString("client_msg_id").takeIf {
+            it.isNotBlank() && it != "null"
+        } ?: "server_${payload.optString("id")}"
+
+        if (repository.hasSeenPacket(messageId)) return
+        repository.recordSeenPacket(messageId)
+
+        val conversationId = "server_$sender"
+
+        if (repository.getConversationById(conversationId) == null) {
+            database.dao().insertConversation(
+                ConversationEntity(
+                    id = conversationId,
+                    contactName = sender,
+                    contactDeviceId = sender,
+                    contactRole = "Server User",
+                    avatarInitials = sender.take(2).uppercase(),
+                    lastMessage = content,
+                    lastTimestamp = System.currentTimeMillis(),
+                    unreadCount = 1,
+                    isOnline = true
+                )
+            )
+        }
+
+        repository.insertMessage(
+            MessageEntity(
+                messageUuid = messageId,
+                conversationId = conversationId,
+                recipientDeviceId = sender,
+                senderName = sender,
+                content = content,
+                timestamp = System.currentTimeMillis(),
+                isFromMe = false,
+                status = DeliveryStatus.RECEIVED_FROM_NEARBY,
+                hopPath = "Received from website"
+            )
+        )
+    }
     override fun onCleared() {
         super.onCleared()
         meshManager.stopMesh()
@@ -256,34 +338,76 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
         _authError.value = null
     }
 
-    fun login(identifier: String, password: String) {
-        if (identifier.isBlank() || password.isBlank()) {
-            _authError.value = "Please enter your email/username and password."
+    fun login(username: String, password: String) {
+        if (username.isBlank() || password.isBlank()) {
+            _authError.value = "Please enter your username and password."
             return
         }
+
         viewModelScope.launch {
-            val user = repository.login(identifier, password)
-            if (user != null) {
+            try {
+                val user = repository.login(username, password)
+
                 _authError.value = null
                 repository.setLoggedInUserId(user.uniqueUserId)
-            } else {
-                _authError.value = "Invalid credentials. Try registering or Continue as Demo User."
+
+            } catch (e: Exception) {
+                _authError.value = e.message ?: "Login failed."
             }
         }
     }
 
-    fun register(name: String, phone: String, emailOrUsername: String, password: String) {
-        if (name.isBlank() || phone.isBlank() || emailOrUsername.isBlank() || password.length < 4) {
-            _authError.value = "Please fill all fields (password at least 4 characters)."
+    fun register(
+        name: String,
+        username: String,
+        email: String,
+        phone: String,
+        password: String
+    ) {
+        if (
+            name.isBlank() ||
+            username.isBlank() ||
+            email.isBlank() ||
+            phone.isBlank() ||
+            password.isBlank()
+        ) {
+            _authError.value = "Please fill in all fields."
             return
         }
+
+        if (!username.matches(Regex("^[A-Za-z0-9_]{4,20}$"))) {
+            _authError.value =
+                "Username must be 4–20 letters, numbers, or underscores."
+            return
+        }
+
+        if (
+            password.length !in 8..20 ||
+            !password.any { it.isUpperCase() } ||
+            !password.any { it.isLowerCase() } ||
+            !password.any { it.isDigit() } ||
+            !password.any { !it.isLetterOrDigit() } ||
+            password.any { it.isWhitespace() }
+        ) {
+            _authError.value =
+                "Password must be 8–20 characters with uppercase, lowercase, number and special character."
+            return
+        }
+
         viewModelScope.launch {
-            val result = repository.register(name, phone, emailOrUsername, password)
+            val result = repository.register(
+                name,
+                username,
+                email,
+                phone,
+                password
+            )
+
             result.onSuccess { user ->
                 _authError.value = null
                 repository.setLoggedInUserId(user.uniqueUserId)
-            }.onFailure { err ->
-                _authError.value = err.message ?: "Registration failed."
+            }.onFailure { error ->
+                _authError.value = error.message ?: "Registration failed."
             }
         }
     }
@@ -299,9 +423,9 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
     fun logout() {
         viewModelScope.launch {
             repository.setLoggedInUserId(null)
+            sessionPreferences.setAuthToken(null)
         }
     }
-
     fun updateProfile(name: String, phone: String) {
         val user = currentUser.value ?: return
         if (name.isBlank() || phone.isBlank()) return
@@ -351,6 +475,9 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+
+
+
     fun sendMessage(conversationId: String, content: String) {
         val trimmed = content.trim()
         if (trimmed.isEmpty()) return
@@ -361,6 +488,14 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
             val packetUuid = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
 
+            val serverRecipient = if (
+                conversationId == "conv_command" || recipientId == "RL-GW-MAIN"
+            ) {
+                "rescue_room"
+            } else {
+                recipientId
+            }
+            // Save message locally first.
             repository.insertMessage(
                 MessageEntity(
                     messageUuid = packetUuid,
@@ -376,9 +511,36 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     hopPath = "Queued locally"
                 )
             )
+
+            // Send to backend when connected.
+            if (SocketManager.isConnected()) {
+                SocketManager.sendMessage(
+                    content = trimmed,
+                    recipient = serverRecipient,
+                    messageType = "CHAT",
+                    clientMsgId = packetUuid
+                ) { success ->
+
+                    if (success) {
+                        viewModelScope.launch {
+                            repository.updateMessageDeliveryByUuid(
+                                messageUuid = packetUuid,
+                                status = DeliveryStatus.RECEIVED_BY_GATEWAY,
+                                hopPath = "Android → Backend Gateway"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Keep existing BLE store-and-forward.
             processStoreAndForwardQueue()
         }
     }
+
+
+
+
 
     fun sendSosAlert(
         category: String,
@@ -391,6 +553,11 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
             val packetUuid = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
             val priorityRank = MessagePriority.fromSosPriority(priority)
+
+            val sosDescription = description.ifBlank {
+                "$category emergency — immediate assistance requested."
+            }
+
             val initialAlert = SosAlertEntity(
                 messageUuid = packetUuid,
                 senderId = currentUser.value?.uniqueUserId ?: "RL-LOCAL",
@@ -399,7 +566,7 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 category = category,
                 priority = priority,
                 priorityRank = priorityRank,
-                description = description.ifBlank { "$category emergency — immediate assistance requested." },
+                description = sosDescription,
                 locationLabel = locationLabel,
                 coordinates = coordinates,
                 timestamp = now,
@@ -407,11 +574,52 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 retryCount = 0,
                 hopPath = "Queued locally"
             )
+
             val alertId = repository.insertSosAlert(initialAlert).toInt()
             _activeSosProgress.value = initialAlert.copy(id = alertId)
+            android.util.Log.d(
+                "SOS_DEBUG",
+                "Offline=${isOfflineMode.value}, SocketConnected=${SocketManager.isConnected()}"
+            )
+            // Send SOS to the website through Socket.IO.
+            if (!isOfflineMode.value && SocketManager.isConnected()) {
+                val coordinateParts = coordinates.split(",")
+                    .map { it.trim().toDoubleOrNull() }
+
+                SocketManager.sendMessage(
+                    content = "SOS | Category: $category | Priority: $priority | $sosDescription | Location: $locationLabel",
+                    recipient = "rescue_room",
+                    messageType = "MEDICAL_REQUEST",
+                    latitude = coordinateParts.getOrNull(0),
+                    longitude = coordinateParts.getOrNull(1),
+                    clientMsgId = packetUuid
+                ) { success ->
+                    if (success) {
+                        viewModelScope.launch {
+                            repository.updateSosAlertDelivery(
+                                alertId,
+                                DeliveryStatus.SERVER_SYNCED,
+                                0,
+                                "SOS received by backend gateway"
+                            )
+
+                            if (_activeSosProgress.value?.id == alertId) {
+                                _activeSosProgress.value = initialAlert.copy(
+                                    id = alertId,
+                                    deliveryStatus = DeliveryStatus.SERVER_SYNCED,
+                                    hopPath = "SOS received by backend gateway"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Preserve Bluetooth store-and-forward.
             processStoreAndForwardQueue()
         }
     }
+
 
     /**
      * Real BLE store-and-forward queue processor:

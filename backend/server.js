@@ -552,14 +552,32 @@ app.put(
 
 
 // Get Message History (Protected: Requires valid JWT Token)
+
+// Fetch only messages the logged-in user is allowed to see.
 app.get('/api/messages', authenticateToken, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM messages ORDER BY timestamp ASC LIMIT 100');
+    const username = req.user.username;
+
+    const result = await pool.query(
+      `SELECT *
+       FROM messages
+       WHERE recipient = 'rescue_room'
+          OR sender = $1
+          OR recipient = $1
+       ORDER BY timestamp ASC
+       LIMIT 100`,
+      [username]
+    );
+
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch messages." });
+    console.error('Failed to fetch messages:', err);
+    res.status(500).json({
+      error: 'Failed to fetch messages.'
+    });
   }
 });
+
 
 app.get(
   '/api/users',
@@ -877,8 +895,13 @@ io.on('connection', (socket) => {
     socket.username = user.username;
     socket.role = role;
 
-    socket.join('rescue_room');
-    socket.join(user.username);
+    // Admins and Responders join the Rescue Team room.
+if (['ADMIN', 'RESPONDER'].includes(role)) {
+  socket.join('rescue_room');
+}
+
+// Every user joins their own private room.
+socket.join(user.username);
   }
 // Register authenticated field device
 socket.on('register_node', async ({ device_id }) => {
@@ -926,7 +949,13 @@ if (!['ADMIN', 'RESPONDER', 'FIELD_USER'].includes(role)) {
 
   // 2. Handle incoming chat & SOS messages
 
-socket.on('send_message', async (data = {}) => {
+socket.on('send_message', async (data = {}, acknowledge) => {
+  const reply = (result) => {
+    if (typeof acknowledge === 'function') {
+      acknowledge(result);
+    }
+  };
+
   try {
     const user = socket.user;
     const role = String(user?.role || '').toUpperCase();
@@ -935,7 +964,7 @@ socket.on('send_message', async (data = {}) => {
       !user?.username ||
       !['ADMIN', 'RESPONDER', 'FIELD_USER'].includes(role)
     ) {
-      return;
+      return reply({ success: false, error: 'Unauthorized user.' });
     }
 
     const sender = user.username;
@@ -948,39 +977,62 @@ socket.on('send_message', async (data = {}) => {
       data.message_type || 'CHAT'
     ).toUpperCase();
 
-    if (!content) return;
-
-    if (
-      !['CHAT', 'SOS', 'MEDICAL_REQUEST', 'RESCUE_INSTRUCTION'].includes(messageType)
-    ) {
-      return;
+    if (!content) {
+      return reply({ success: false, error: 'Message cannot be empty.' });
     }
 
-    // Only Field Users can send SOS and Medical Requests.
+    if (
+      !['CHAT', 'SOS', 'MEDICAL_REQUEST', 'RESCUE_INSTRUCTION']
+        .includes(messageType)
+    ) {
+      return reply({ success: false, error: 'Invalid message type.' });
+    }
+
     if (
       ['SOS', 'MEDICAL_REQUEST'].includes(messageType) &&
       role !== 'FIELD_USER'
     ) {
-      return;
+      return reply({ success: false, error: 'Not authorized to send SOS.' });
     }
 
-    // Only Admins and Responders can issue Rescue Instructions.
     if (
       messageType === 'RESCUE_INSTRUCTION' &&
       !['ADMIN', 'RESPONDER'].includes(role)
     ) {
-      return;
+      return reply({
+        success: false,
+        error: 'Not authorized to send rescue instructions.'
+      });
     }
 
-    // Field Users can only send messages to the Rescue Team.
-    if (
-      role === 'FIELD_USER' &&
-      targetRecipient !== 'rescue_room'
-    ) {
-      return;
-    }
+   
+if (targetRecipient !== 'rescue_room') {
+  const recipientResult = await pool.query(
+    `SELECT username
+     FROM users
+     WHERE username = $1
+       AND is_active = TRUE
+       AND UPPER(COALESCE(status, 'APPROVED')) = 'APPROVED'
+       AND UPPER(role) IN ('ADMIN', 'RESPONDER', 'FIELD_USER')`,
+    [targetRecipient]
+  );
 
-    // Admins and Responders can message only active Field Users directly.
+  if (recipientResult.rows.length === 0) {
+    return reply({
+      success: false,
+      error: 'Recipient not found or inactive.'
+    });
+  }
+
+  if (targetRecipient === sender) {
+    return reply({
+      success: false,
+      error: 'You cannot message yourself.'
+    });
+  }
+}
+
+
     if (
       ['ADMIN', 'RESPONDER'].includes(role) &&
       targetRecipient !== 'rescue_room'
@@ -995,7 +1047,12 @@ socket.on('send_message', async (data = {}) => {
         [targetRecipient]
       );
 
-      if (recipientResult.rows.length === 0) return;
+      if (recipientResult.rows.length === 0) {
+        return reply({
+          success: false,
+          error: 'Recipient not found or inactive.'
+        });
+      }
     }
 
     const saved = await pool.query(
@@ -1018,15 +1075,28 @@ socket.on('send_message', async (data = {}) => {
 
     const messagePayload = saved.rows[0];
 
-    if (targetRecipient === 'rescue_room') {
-      io.to('rescue_room').emit('receive_message', messagePayload);
-    } else {
-      io.to(targetRecipient).emit('receive_message', messagePayload);
-      io.to('rescue_room').emit('receive_message', messagePayload);
-    }
+   if (targetRecipient === 'rescue_room') {
+  io.to('rescue_room').emit('receive_message', messagePayload);
+} else {
+  io.to(targetRecipient).emit('receive_message', messagePayload);
+}
+    // Tell the sending Android app that the backend saved the message.
+    reply({
+      success: true,
+      serverReceived: true,
+      id: messagePayload.id,
+      client_msg_id: messagePayload.client_msg_id
+    });
+
+    console.log(`Message saved from ${sender}: ${messagePayload.id}`);
 
   } catch (err) {
     console.error('Failed to save/broadcast message:', err);
+
+    reply({
+      success: false,
+      error: 'Server could not save the message.'
+    });
   }
 });
 

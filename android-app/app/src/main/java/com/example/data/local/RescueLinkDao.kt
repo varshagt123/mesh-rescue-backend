@@ -70,7 +70,12 @@ interface RescueLinkDao {
 
     @Query("UPDATE messages SET status = :status, retryCount = :retryCount, hopPath = :hopPath WHERE id = :messageId")
     suspend fun updateMessageDelivery(messageId: Int, status: String, retryCount: Int, hopPath: String)
-
+    @Query("UPDATE messages SET status = :status, hopPath = :hopPath WHERE messageUuid = :messageUuid")
+    suspend fun updateMessageDeliveryByUuid(
+        messageUuid: String,
+        status: String,
+        hopPath: String
+    )
     @Query(
         "SELECT * FROM messages WHERE isFromMe = 1 AND status IN ('SENDING', 'WAITING_FOR_NEARBY', 'FORWARDING') " +
             "ORDER BY priority DESC, timestamp ASC"

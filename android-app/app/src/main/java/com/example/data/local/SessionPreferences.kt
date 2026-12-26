@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by
@@ -21,23 +22,34 @@ class SessionPreferences(private val context: Context) {
         val IS_OFFLINE_MODE = booleanPreferencesKey("is_offline_mode")
         val DEVICE_ID = stringPreferencesKey("persistent_device_id")
         val AUTH_TOKEN = stringPreferencesKey("auth_token")
+        val USER_ROLE = stringPreferencesKey("user_role")
     }
 
     val loggedInUserId: Flow<String?> =
-        context.dataStore.data.map { prefs ->
-            prefs[Keys.LOGGED_IN_USER_ID]
-        }
+        context.dataStore.data.map { it[Keys.LOGGED_IN_USER_ID] }
 
     val isOfflineMode: Flow<Boolean> =
-        context.dataStore.data.map { prefs ->
-            prefs[Keys.IS_OFFLINE_MODE] ?: false
-        }
+        context.dataStore.data.map { it[Keys.IS_OFFLINE_MODE] ?: false }
 
-    // Backend JWT token
     val authToken: Flow<String?> =
-        context.dataStore.data.map { prefs ->
-            prefs[Keys.AUTH_TOKEN]
+        context.dataStore.data.map { it[Keys.AUTH_TOKEN] }
+
+    val userRole: Flow<String?> =
+        context.dataStore.data.map { it[Keys.USER_ROLE] }
+
+    suspend fun getUserRole(): String? {
+        return userRole.first()
+    }
+
+    suspend fun setUserRole(role: String?) {
+        context.dataStore.edit { prefs ->
+            if (role.isNullOrBlank()) {
+                prefs.remove(Keys.USER_ROLE)
+            } else {
+                prefs[Keys.USER_ROLE] = role.uppercase()
+            }
         }
+    }
 
     suspend fun setAuthToken(token: String?) {
         context.dataStore.edit { prefs ->

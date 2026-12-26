@@ -124,7 +124,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
-  // implementation(libs.play.services.location)
+  implementation(libs.play.services.location)
   implementation(libs.retrofit)
   implementation("io.socket:socket.io-client:2.1.2") {
     exclude(group = "org.json", module = "json")

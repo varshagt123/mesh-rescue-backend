@@ -23,16 +23,28 @@ API.interceptors.request.use((config) => {
 });
 
 // Socket.IO connection for real-time messaging and offline sync
+
+// Socket.IO connection for real-time messaging and offline sync
 export const socket = io(SOCKET_URL, {
   autoConnect: false,
-  auth: {
-    token: localStorage.getItem('token')
+  auth: (callback) => {
+    const token = localStorage.getItem('token');
+    console.log('SOCKET TOKEN PRESENT:', Boolean(token));
+    callback({ token });
   }
 });
+
 socket.on('connect', () => {
   console.log('Socket connected:', socket.id);
 });
 
 socket.on('connect_error', (error) => {
   console.error('Socket connection error:', error.message);
+});
+socket.on('connect', () => {
+  console.log('CONNECTED TO BACKEND:', socket.id);
+  console.log('SOCKET AUTH:', socket.auth);
+});
+socket.on('disconnect', (reason) => {
+  console.log('Socket disconnected:', reason);
 });

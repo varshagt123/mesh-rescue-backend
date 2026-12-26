@@ -1,3 +1,4 @@
+
 package com.example.data.remote
 
 import com.squareup.moshi.Moshi
@@ -7,7 +8,7 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 
 object RetrofitClient {
 
-    private const val BASE_URL = "http://10.0.2.2:5000/api/"
+    private const val BASE_URL = "http://172.21.3.151:5000/api/"
 
     private val moshi = Moshi.Builder()
         .add(KotlinJsonAdapterFactory())

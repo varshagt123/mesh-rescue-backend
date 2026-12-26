@@ -1,5 +1,8 @@
 package com.example.viewmodel
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import android.util.Log
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -88,8 +91,14 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 handleServerMessage(payload)
             }
         }
+        SocketManager.setOnConnected {
+            Log.d("MeshSocket", "Internet connected. Starting offline message sync.")
+            syncPendingMessagesToServer()
+        }
         viewModelScope.launch {
             sessionPreferences.authToken.collect { token ->
+                Log.d("MeshSocket", "TOKEN AVAILABLE: ${!token.isNullOrBlank()}")
+
                 if (!token.isNullOrBlank()) {
                     SocketManager.connect(token)
                 } else {
@@ -477,6 +486,121 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
 
 
 
+    private val serverSyncMutex = Mutex()
+
+
+    private fun syncPendingMessagesToServer() {
+        if (!SocketManager.isConnected()) return
+
+        viewModelScope.launch {
+            serverSyncMutex.withLock {
+                if (!SocketManager.isConnected()) return@withLock
+
+                val pendingMessages = repository.getPendingOutboundMessages()
+
+                if (pendingMessages.isEmpty()) {
+                    Log.d("MeshSocket", "No pending messages to sync.")
+                    return@withLock
+                }
+
+                Log.d("MeshSocket", "Found ${pendingMessages.size} pending messages.")
+
+                for (batch in pendingMessages.chunked(200)) {
+                    if (!SocketManager.isConnected()) return@withLock
+
+                    val queue = org.json.JSONArray()
+
+                    for (msg in batch) {
+
+                        Log.d(
+                            "MeshSocket",
+                            "SYNC ROLE=${sessionPreferences.getUserRole()}, CONVERSATION=${msg.conversationId}, RECIPIENT=${msg.recipientDeviceId}"
+                        )
+
+                        val serverRecipient = when {
+                            sessionPreferences.getUserRole()?.uppercase() == "FIELD_USER" -> "rescue_room"
+                            msg.conversationId == "conv_command" -> "rescue_room"
+                            msg.recipientDeviceId == "RL-GW-MAIN" -> "rescue_room"
+                            msg.recipientDeviceId == "BROADCAST" -> "rescue_room"
+                            else -> msg.recipientDeviceId
+                        }
+
+                        queue.put(org.json.JSONObject().apply {
+                            put("client_msg_id", msg.messageUuid)
+                            put("content", msg.content)
+                            put("recipient", serverRecipient)
+                            put("message_type", "CHAT")
+                        })
+                    }
+
+                    Log.d("MeshSocket", "Uploading batch of ${batch.size} messages.")
+
+                    val acknowledgement =
+                        CompletableDeferred<Pair<Triple<Boolean, Int, Int>, Set<String>>>()
+
+                    SocketManager.syncOfflineMessages(queue) {
+                            success, synced, skipped, acceptedIds ->
+
+                        acknowledgement.complete(
+                            Pair(
+                                Triple(success, synced, skipped),
+                                acceptedIds
+                            )
+                        )
+                    }
+
+                    val result = withTimeoutOrNull(20000) {
+                        acknowledgement.await()
+                    }
+
+                    if (result == null) {
+                        Log.e("MeshSocket", "Offline sync acknowledgement timed out.")
+                        return@withLock
+                    }
+
+                    val (counts, acceptedIds) = result
+                    val (success, synced, skipped) = counts
+
+                    Log.d(
+                        "MeshSocket",
+                        "Batch result: success=$success, synced=$synced, skipped=$skipped, accepted=${acceptedIds.size}"
+                    )
+
+                    val acceptedMessages = batch.filter {
+                        it.messageUuid in acceptedIds
+                    }
+
+                    for (msg in acceptedMessages) {
+                        repository.updateMessageDeliveryByUuid(
+                            messageUuid = msg.messageUuid,
+                            status = DeliveryStatus.RECEIVED_BY_GATEWAY,
+                            hopPath = "Offline queue -> Backend Gateway"
+                        )
+                    }
+
+                    Log.d(
+                        "MeshSocket",
+                        "Marked ${acceptedMessages.size} messages as received by gateway."
+                    )
+
+                    if (!success) {
+                        Log.e("MeshSocket", "Backend reported sync failure.")
+                        return@withLock
+                    }
+
+                    if (skipped > 0) {
+                        Log.e(
+                            "MeshSocket",
+                            "$skipped messages skipped. Accepted messages were updated individually."
+                        )
+                    }
+                }
+
+                Log.d("MeshSocket", "Offline message synchronization finished.")
+            }
+        }
+    }
+
 
     fun sendMessage(conversationId: String, content: String) {
         val trimmed = content.trim()
@@ -488,13 +612,18 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
             val packetUuid = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
 
-            val serverRecipient = if (
-                conversationId == "conv_command" || recipientId == "RL-GW-MAIN"
-            ) {
-                "rescue_room"
-            } else {
-                recipientId
-            }
+           val serverRecipient = when {
+    sessionPreferences.getUserRole()
+        ?.uppercase() == "FIELD_USER" -> "rescue_room"
+
+    conversationId == "conv_command" -> "rescue_room"
+
+    recipientId == "RL-GW-MAIN" -> "rescue_room"
+
+    recipientId == "BROADCAST" -> "rescue_room"
+
+    else -> recipientId
+}
             // Save message locally first.
             repository.insertMessage(
                 MessageEntity(
@@ -513,6 +642,12 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
             )
 
             // Send to backend when connected.
+
+// Send to backend when connected.
+            Log.d("MeshSocket", "SEND FUNCTION CALLED")
+            Log.d("MeshSocket", "SOCKET CONNECTED: ${SocketManager.isConnected()}")
+            Log.d("MeshSocket", "RECIPIENT: $serverRecipient")
+
             if (SocketManager.isConnected()) {
                 SocketManager.sendMessage(
                     content = trimmed,
@@ -520,6 +655,7 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     messageType = "CHAT",
                     clientMsgId = packetUuid
                 ) { success ->
+                    Log.d("MeshSocket", "SERVER ACK SUCCESS: $success")
 
                     if (success) {
                         viewModelScope.launch {
@@ -529,9 +665,14 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                                 hopPath = "Android → Backend Gateway"
                             )
                         }
+                    } else {
+                        Log.e("MeshSocket", "SERVER ACK FAILED")
                     }
                 }
+            } else {
+                Log.e("MeshSocket", "MESSAGE NOT SENT: SOCKET DISCONNECTED")
             }
+
 
             // Keep existing BLE store-and-forward.
             processStoreAndForwardQueue()

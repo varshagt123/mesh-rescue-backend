@@ -64,7 +64,7 @@ class RescueLinkRepository(
             ?: throw IllegalStateException("Empty response from server.")
 
         sessionPreferences.setAuthToken(result.token)
-
+        sessionPreferences.setUserRole(result.user.role)
         val user = UserAccountEntity(
             uniqueUserId = "SERVER-${result.user.id}",
             name = result.user.name ?: result.user.username,
@@ -109,7 +109,7 @@ class RescueLinkRepository(
                 ?: throw IllegalStateException("Empty response from server.")
 
             sessionPreferences.setAuthToken(result.token)
-
+            sessionPreferences.setUserRole(result.user.role)
             val user = UserAccountEntity(
                 uniqueUserId = "SERVER-${result.user.id}",
                 name = result.user.name ?: result.user.username,

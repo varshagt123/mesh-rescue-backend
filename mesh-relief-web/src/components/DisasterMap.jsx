@@ -2,109 +2,116 @@
 import {
   MapContainer,
   TileLayer,
-  CircleMarker,
-  Popup
+  Marker,
+  Popup,
+  useMap
 } from "react-leaflet";
 
+import MarkerClusterGroup from "react-leaflet-cluster";
+import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { useEffect } from "react";
-import { useMap } from "react-leaflet";
+
 function DisasterMap({ alerts = [] }) {
-  console.log("MAP ALERTS:", alerts);
-  console.log("FIRST ALERT:", alerts[0]);
-  console.log("COORDINATES:", {
-  latitude: alerts[0]?.latitude,
-  longitude: alerts[0]?.longitude,
-  lat: alerts[0]?.lat,
-  lng: alerts[0]?.lng,
-  priority: alerts[0]?.priority
-});
 
-const isValidCoordinates = (alert) => {
-  if (
-    alert.lat == null ||
-    alert.lng == null ||
-    alert.lat === '' ||
-    alert.lng === ''
-  ) {
-    return false;
-  }
+  const isValidCoordinates = (alert) => {
+    if (
+      alert.lat == null ||
+      alert.lng == null ||
+      alert.lat === "" ||
+      alert.lng === ""
+    ) {
+      return false;
+    }
 
-  const lat = Number(alert.lat);
-  const lng = Number(alert.lng);
+    const lat = Number(alert.lat);
+    const lng = Number(alert.lng);
 
-  return (
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= -90 && lat <= 90 &&
-    lng >= -180 && lng <= 180 &&
-    !(lat === 0 && lng === 0)
-  );
-};
+    return (
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= -90 && lat <= 90 &&
+      lng >= -180 && lng <= 180 &&
+      !(lat === 0 && lng === 0)
+    );
+  };
 
+  const validAlerts = alerts.filter(isValidCoordinates);
 
-const validAlerts = alerts.filter(isValidCoordinates);
-console.log("VALID ALERT COUNT:", validAlerts.length);
-console.log("MAP MARKER DATA:", validAlerts.map(a => ({
-  id: a.id,
-  lat: a.lat,
-  lng: a.lng,
-  priority: a.priority
-})));
-console.log("TOTAL ALERTS:", alerts.length);
-console.log("VALID ALERTS:", validAlerts.length);
-console.log("FIRST VALID ALERT:", validAlerts[0]);
+  console.log("TOTAL SOS ALERTS:", alerts.length);
+  console.log("VALID GPS ALERTS:", validAlerts.length);
+
+  const getColor = (priority) => {
+    switch (priority?.toLowerCase()) {
+      case "critical":
+        return "#8B0000";
+      case "high":
+        return "#FF0000";
+      case "medium":
+        return "#FFA500";
+      case "low":
+        return "#008000";
+      default:
+        return "#0000FF";
+    }
+  };
+
+  const createAlertIcon = (priority) => {
+    const color = getColor(priority);
+
+    return L.divIcon({
+      className: "sos-map-marker",
+      html: `
+        <div style="
+          width: 18px;
+          height: 18px;
+          background: ${color};
+          border: 3px solid white;
+          border-radius: 50%;
+          box-shadow: 0 1px 5px rgba(0,0,0,0.6);
+        "></div>
+      `,
+      iconSize: [24, 24],
+      iconAnchor: [12, 12]
+    });
+  };
+
   const MapUpdater = () => {
     const map = useMap();
 
     useEffect(() => {
+      if (validAlerts.length === 0) return;
+
       const priorityOrder = {
         critical: 4,
-  high: 3,
-  medium: 2,
-  low: 1
-};
+        high: 3,
+        medium: 2,
+        low: 1
+      };
 
-const latestAlert = [...validAlerts]
- 
-  .sort((a, b) => {
-    const priorityDifference =
-      (priorityOrder[b.priority?.toLowerCase()] || 0) -
-      (priorityOrder[a.priority?.toLowerCase()] || 0);
+      const latestAlert = [...validAlerts].sort((a, b) => {
+        const priorityDifference =
+          (priorityOrder[b.priority?.toLowerCase()] || 0) -
+          (priorityOrder[a.priority?.toLowerCase()] || 0);
 
-    if (priorityDifference !== 0) return priorityDifference;
+        if (priorityDifference !== 0) {
+          return priorityDifference;
+        }
 
-    return new Date(b.timestamp).getTime() -
-           new Date(a.timestamp).getTime();
-  })[0];
-
-      if (latestAlert) {
-        map.setView(
-        [
-  Number(latestAlert.lat),
-  Number(latestAlert.lng)
-],
-          14
+        return (
+          new Date(b.timestamp).getTime() -
+          new Date(a.timestamp).getTime()
         );
-      }
-    }, [validAlerts, map]);
+      })[0];
+
+      map.setView(
+        [Number(latestAlert.lat), Number(latestAlert.lng)],
+        14
+      );
+    }, [map, alerts]);
 
     return null;
   };
-  const getColor = (priority) => {
-  switch (priority?.toLowerCase()) {
-    case "critical":
-      return "#8B0000"; // Dark red
-    case "high":
-      return "#FF0000"; // Bright red
-    case "medium":
-      return "#FFA500"; // Orange
-    case "low":
-      return "#008000"; // Green
-    default:
-      return "#0000FF";
-  }
-};
 
   return (
     <div className="map-container">
@@ -114,24 +121,21 @@ const latestAlert = [...validAlerts]
         style={{ height: "450px", width: "100%" }}
       >
         <MapUpdater />
+
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/">OpenStreetMap</a>'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-       {validAlerts.map((alert) => (
-            <CircleMarker
+       <>
+          {validAlerts.map((alert) => (
+            <Marker
               key={alert.id}
-             center={[
-  Number(alert.lat),
-  Number(alert.lng)
-]}
-              radius={10}
-              pathOptions={{
-                color: getColor(alert.priority),
-                fillColor: getColor(alert.priority),
-                fillOpacity: 0.8
-              }}
+              position={[
+                Number(alert.lat),
+                Number(alert.lng)
+              ]}
+              icon={createAlertIcon(alert.priority)}
             >
               <Popup>
                 <strong>{alert.name}</strong>
@@ -143,9 +147,14 @@ const latestAlert = [...validAlerts]
                 Status: {alert.status}
                 <br />
                 Location: {alert.location}
+                <br />
+                Latitude: {alert.lat}
+                <br />
+                Longitude: {alert.lng}
               </Popup>
-            </CircleMarker>
+            </Marker>
           ))}
+      </>
       </MapContainer>
     </div>
   );

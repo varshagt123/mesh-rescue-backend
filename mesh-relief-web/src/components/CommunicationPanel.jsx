@@ -36,8 +36,17 @@ loadUsers();
         prev.map((m) => (m.id === id ? { ...m, delivery_status: 'DELIVERED' } : m))
       );
     };
+console.log('SOCKET STATUS BEFORE:', socket.connected);
 
-    socket.on('receive_message', handleNewMsg);
+if (!socket.connected) {
+  console.log('Connecting website socket...');
+  socket.connect();
+}
+
+socket.on('receive_message', handleNewMsg);
+socket.on('message_delivered', handleDelivered);
+
+console.log('SOCKET STATUS AFTER:', socket.connected);
     socket.on('message_delivered', handleDelivered);
 
     return () => {
@@ -58,8 +67,12 @@ loadUsers();
       message_type: messageType,
       is_mesh: false
     };
+console.log('SENDING MESSAGE:', payload);
 
-    socket.emit('send_message', payload);
+    socket.emit('send_message', payload, (response) => {
+  console.log('SERVER MESSAGE RESPONSE:', response);
+});
+console.log('EMIT COMPLETED');
     setText('');
   };
 

@@ -1,3 +1,4 @@
+
 package com.example.viewmodel
 
 import kotlinx.coroutines.CompletableDeferred
@@ -20,6 +21,7 @@ import com.example.data.mesh.BlePacketPayload
 import com.example.data.mesh.BleRadioState
 import com.example.data.mesh.MeshDevice
 import com.example.data.mesh.MeshNetworkManager
+import com.example.data.remote.SocketManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -34,7 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
-import com.example.data.remote.SocketManager
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class RescueLinkViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -58,7 +60,8 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
 
     val emergencyContacts: StateFlow<List<EmergencyContactEntity>> = loggedInUserId
         .flatMapLatest { id ->
-            if (id.isNullOrBlank()) flowOf(emptyList()) else repository.observeEmergencyContacts(id)
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeEmergencyContacts(id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -91,10 +94,12 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 handleServerMessage(payload)
             }
         }
+
         SocketManager.setOnConnected {
             Log.d("MeshSocket", "Internet connected. Starting offline message sync.")
             syncPendingMessagesToServer()
         }
+
         viewModelScope.launch {
             sessionPreferences.authToken.collect { token ->
                 Log.d("MeshSocket", "TOKEN AVAILABLE: ${!token.isNullOrBlank()}")
@@ -106,14 +111,22 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
+
         viewModelScope.launch {
             localPersistentDeviceId = sessionPreferences.getOrCreateDeviceId()
-            meshManager.updateLocalIdentity(localPersistentDeviceId, currentUser.value?.name ?: "RescueLink")
+
+            meshManager.updateLocalIdentity(
+                localPersistentDeviceId,
+                currentUser.value?.name ?: "RescueLink"
+            )
+
             repository.seedInitialDemoDataIfNeeded()
+
             repository.loggedInUserId.collect {
                 _sessionLoaded.value = true
             }
         }
+
         viewModelScope.launch {
             currentUser.collect { user ->
                 if (user != null) {
@@ -123,11 +136,13 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
+
         meshManager.startMesh()
         observeIncomingBlePackets()
         observeDiscoveredPeersForAutoRetry()
         startAutomaticStoreAndForwardLoop()
     }
+
     private suspend fun handleServerMessage(payload: org.json.JSONObject) {
         val sender = payload.optString("sender").trim()
         val content = payload.optString("content").trim()
@@ -135,20 +150,10 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
         if (sender.isBlank() || content.isBlank()) return
 
         val myUsername = currentUser.value?.emailOrUsername.orEmpty()
+
         if (sender.equals(myUsername, ignoreCase = true)) return
 
         val recipient = payload.optString("recipient").trim()
-
-        if (
-            recipient.isNotBlank() &&
-            !recipient.equals("rescue_room", ignoreCase = true) &&
-            !recipient.equals(myUsername, ignoreCase = true)
-        ) {
-            return
-        }
-
-// Ignore private messages addressed to another user.
-
 
         if (
             recipient.isNotBlank() &&
@@ -197,17 +202,21 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
             )
         )
     }
+
     override fun onCleared() {
         super.onCleared()
         meshManager.stopMesh()
     }
 
-    fun requiredBluetoothPermissions(): Array<String> = meshManager.requiredPermissions()
+    fun requiredBluetoothPermissions(): Array<String> =
+        meshManager.requiredPermissions()
 
     fun onBluetoothPermissionsOrStateChanged() {
         meshManager.refreshRadioState()
+
         if (meshManager.hasRequiredPermissions()) {
             meshManager.startMesh()
+
             viewModelScope.launch {
                 processStoreAndForwardQueue()
             }
@@ -215,48 +224,89 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * Listens for real incoming BLE packets from nearby RescueLink devices:
-     * 1. Deduplicates using Room's `seen_packets` table.
-     * 2. Saves incoming messages or SOS alerts locally.
-     * 3. Relays eligible packets (ttl > 1) to other discovered BLE peers.
+     * Receives BLE packets, saves them in the correct conversation,
+     * and forwards eligible packets to other discovered devices.
      */
     private fun observeIncomingBlePackets() {
         viewModelScope.launch {
             meshManager.incomingPackets.collect { incoming ->
                 val packet = incoming.payload
+
                 if (packet.type == "ACK") return@collect
 
-                // A packet is processed only once on each device. This prevents mesh loops.
                 if (repository.hasSeenPacket(packet.id)) return@collect
                 repository.recordSeenPacket(packet.id)
 
                 val isBroadcast = packet.recipientId == "BROADCAST"
-                val isForThisDevice = packet.recipientId == localPersistentDeviceId
+                val isForThisDevice =
+                    packet.recipientId == localPersistentDeviceId
+
                 val shouldDisplayHere = isBroadcast || isForThisDevice
 
-                // Intermediate phones must relay unicast packets, but must NOT show them
-                // as messages addressed to themselves.
                 if (shouldDisplayHere) {
                     when (packet.type) {
+
                         "MSG" -> {
-                            val convId = "ble_${packet.senderId}"
-                            val existingConv = repository.getConversationById(convId)
+
+                            // IMPORTANT:
+                            // Rescue Command messages must use the same
+                            // conversation ID on every receiving phone.
+                            //
+                            // Other private BLE messages continue using
+                            // the sender-specific conversation.
+
+                            val isRescueCommand =
+                                packet.conversationId.equals(
+                                    "conv_command",
+                                    ignoreCase = true
+                                )
+
+                            val convId = if (isRescueCommand) {
+                                "conv_command"
+                            } else {
+                                "ble_${packet.senderId}"
+                            }
+
+                            val existingConv =
+                                repository.getConversationById(convId)
+
                             if (existingConv == null) {
-                                val initials = packet.senderName
-                                    .split(" ")
-                                    .filter { it.isNotBlank() }
-                                    .take(2)
-                                    .joinToString("") { it.first().uppercase() }
-                                    .ifBlank { "RL" }
+
+                                val initials = if (isRescueCommand) {
+                                    "RC"
+                                } else {
+                                    packet.senderName
+                                        .split(" ")
+                                        .filter { it.isNotBlank() }
+                                        .take(2)
+                                        .joinToString("") {
+                                            it.first().uppercase()
+                                        }
+                                        .ifBlank { "RL" }
+                                }
 
                                 database.dao().insertConversation(
                                     ConversationEntity(
                                         id = convId,
-                                        contactName = packet.senderName,
-                                        // Keep the sender's stable RescueLink ID, not the
-                                        // temporary Bluetooth MAC address of the previous hop.
-                                        contactDeviceId = packet.senderId,
-                                        contactRole = "RescueLink Device",
+
+                                        contactName = if (isRescueCommand) {
+                                            "Rescue Command"
+                                        } else {
+                                            packet.senderName
+                                        },
+
+                                        contactDeviceId = if (isRescueCommand) {
+                                            "RL-GW-MAIN"
+                                        } else {
+                                            packet.senderId
+                                        },
+
+                                        contactRole = if (isRescueCommand) {
+                                            "Rescue Team"
+                                        } else {
+                                            "RescueLink Device"
+                                        },
+
                                         avatarInitials = initials,
                                         lastMessage = packet.body,
                                         lastTimestamp = packet.timestamp,
@@ -280,6 +330,13 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                                     hopPath = "Received via mesh from ${packet.senderId}"
                                 )
                             )
+
+                            Log.i(
+                                "RescueLinkBLE",
+                                "RECEIVED MSG: sender=${packet.senderId}, " +
+                                    "conversation=$convId, " +
+                                    "conversationMarker=${packet.conversationId}"
+                            )
                         }
 
                         "SOS" -> {
@@ -293,7 +350,9 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                                     priority = "Critical",
                                     priorityRank = packet.priority,
                                     description = packet.body,
-                                    locationLabel = packet.location.ifBlank { "Location not shared" },
+                                    locationLabel = packet.location.ifBlank {
+                                        "Location not shared"
+                                    },
                                     coordinates = "",
                                     timestamp = packet.timestamp,
                                     deliveryStatus = DeliveryStatus.RECEIVED_FROM_NEARBY,
@@ -304,18 +363,23 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
 
-                // Flood to every currently reachable neighbour except the previous hop.
-                // Each neighbour's seen_packets table suppresses duplicates, so multiple
-                // possible routes can coexist without creating endless forwarding loops.
+                // Relay packets to reachable neighbours except the previous hop.
+                // The conversationId is preserved by packet.copy().
+
                 if (packet.ttl > 1) {
                     val relayPayload = packet.copy(ttl = packet.ttl - 1)
+
                     val nextHops = discoveredPeers.value.filter {
                         it.bleAddress != incoming.sourceAddress &&
-                            it.connectionState != com.example.data.mesh.BleConnectionState.DISCONNECTED
+                            it.connectionState !=
+                            com.example.data.mesh.BleConnectionState.DISCONNECTED
                     }
 
                     for (peer in nextHops) {
-                        meshManager.sendPacketToPeer(peer.bleAddress, relayPayload)
+                        meshManager.sendPacketToPeer(
+                            peer.bleAddress,
+                            relayPayload
+                        )
                     }
                 }
             }
@@ -325,8 +389,13 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
     private fun observeDiscoveredPeersForAutoRetry() {
         viewModelScope.launch {
             discoveredPeers.collect { peers ->
-                android.util.Log.i("RescueLinkBLE", "[ViewModel] discoveredPeers updated: count=${peers.size} (${peers.map { it.id }})")
-                if (peers.isNotEmpty() && !isOfflineMode.value) {
+                Log.i(
+                    "RescueLinkBLE",
+                    "[ViewModel] discoveredPeers updated: " +
+                        "count=${peers.size} (${peers.map { it.id }})"
+                )
+
+                if (peers.isNotEmpty()) {
                     processStoreAndForwardQueue()
                 }
             }
@@ -356,10 +425,8 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             try {
                 val user = repository.login(username, password)
-
                 _authError.value = null
                 repository.setLoggedInUserId(user.uniqueUserId)
-
             } catch (e: Exception) {
                 _authError.value = e.message ?: "Login failed."
             }
@@ -435,17 +502,29 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
             sessionPreferences.setAuthToken(null)
         }
     }
+
     fun updateProfile(name: String, phone: String) {
         val user = currentUser.value ?: return
         if (name.isBlank() || phone.isBlank()) return
+
         viewModelScope.launch {
-            repository.updateUserProfile(user.copy(name = name.trim(), phoneNumber = phone.trim()))
+            repository.updateUserProfile(
+                user.copy(
+                    name = name.trim(),
+                    phoneNumber = phone.trim()
+                )
+            )
         }
     }
 
-    fun addEmergencyContact(name: String, phone: String, relation: String) {
+    fun addEmergencyContact(
+        name: String,
+        phone: String,
+        relation: String
+    ) {
         val uid = loggedInUserId.value ?: return
         if (name.isBlank() || phone.isBlank()) return
+
         viewModelScope.launch {
             repository.addEmergencyContact(
                 ownerUserId = uid,
@@ -466,12 +545,10 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val newOffline = !isOfflineMode.value
             repository.setOfflineMode(newOffline)
-            if (newOffline) {
-                meshManager.stopMesh()
-            } else {
-                meshManager.startMesh()
-                processStoreAndForwardQueue()
-            }
+
+            // BLE must remain available in both modes.
+            meshManager.startMesh()
+            processStoreAndForwardQueue()
         }
     }
 
@@ -484,10 +561,7 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-
-
     private val serverSyncMutex = Mutex()
-
 
     private fun syncPendingMessagesToServer() {
         if (!SocketManager.isConnected()) return
@@ -503,7 +577,10 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     return@withLock
                 }
 
-                Log.d("MeshSocket", "Found ${pendingMessages.size} pending messages.")
+                Log.d(
+                    "MeshSocket",
+                    "Found ${pendingMessages.size} pending messages."
+                )
 
                 for (batch in pendingMessages.chunked(200)) {
                     if (!SocketManager.isConnected()) return@withLock
@@ -511,29 +588,40 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     val queue = org.json.JSONArray()
 
                     for (msg in batch) {
-
                         Log.d(
                             "MeshSocket",
-                            "SYNC ROLE=${sessionPreferences.getUserRole()}, CONVERSATION=${msg.conversationId}, RECIPIENT=${msg.recipientDeviceId}"
+                            "SYNC ROLE=${sessionPreferences.getUserRole()}, " +
+                                "CONVERSATION=${msg.conversationId}, " +
+                                "RECIPIENT=${msg.recipientDeviceId}"
                         )
 
                         val serverRecipient = when {
-                            sessionPreferences.getUserRole()?.uppercase() == "FIELD_USER" -> "rescue_room"
+                            sessionPreferences.getUserRole()
+                                ?.uppercase() == "FIELD_USER" -> "rescue_room"
+
                             msg.conversationId == "conv_command" -> "rescue_room"
+
                             msg.recipientDeviceId == "RL-GW-MAIN" -> "rescue_room"
+
                             msg.recipientDeviceId == "BROADCAST" -> "rescue_room"
+
                             else -> msg.recipientDeviceId
                         }
 
-                        queue.put(org.json.JSONObject().apply {
-                            put("client_msg_id", msg.messageUuid)
-                            put("content", msg.content)
-                            put("recipient", serverRecipient)
-                            put("message_type", "CHAT")
-                        })
+                        queue.put(
+                            org.json.JSONObject().apply {
+                                put("client_msg_id", msg.messageUuid)
+                                put("content", msg.content)
+                                put("recipient", serverRecipient)
+                                put("message_type", "CHAT")
+                            }
+                        )
                     }
 
-                    Log.d("MeshSocket", "Uploading batch of ${batch.size} messages.")
+                    Log.d(
+                        "MeshSocket",
+                        "Uploading batch of ${batch.size} messages."
+                    )
 
                     val acknowledgement =
                         CompletableDeferred<Pair<Triple<Boolean, Int, Int>, Set<String>>>()
@@ -554,7 +642,10 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     }
 
                     if (result == null) {
-                        Log.e("MeshSocket", "Offline sync acknowledgement timed out.")
+                        Log.e(
+                            "MeshSocket",
+                            "Offline sync acknowledgement timed out."
+                        )
                         return@withLock
                     }
 
@@ -563,7 +654,8 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
 
                     Log.d(
                         "MeshSocket",
-                        "Batch result: success=$success, synced=$synced, skipped=$skipped, accepted=${acceptedIds.size}"
+                        "Batch result: success=$success, synced=$synced, " +
+                            "skipped=$skipped, accepted=${acceptedIds.size}"
                     )
 
                     val acceptedMessages = batch.filter {
@@ -584,7 +676,10 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     )
 
                     if (!success) {
-                        Log.e("MeshSocket", "Backend reported sync failure.")
+                        Log.e(
+                            "MeshSocket",
+                            "Backend reported sync failure."
+                        )
                         return@withLock
                     }
 
@@ -596,40 +691,64 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
 
-                Log.d("MeshSocket", "Offline message synchronization finished.")
+                Log.d(
+                    "MeshSocket",
+                    "Offline message synchronization finished."
+                )
             }
         }
     }
-
 
     fun sendMessage(conversationId: String, content: String) {
         val trimmed = content.trim()
         if (trimmed.isEmpty()) return
 
         viewModelScope.launch {
-            val conv = repository.getConversationById(conversationId)
-            val recipientId = conv?.contactDeviceId ?: "BROADCAST"
+            val conversation =
+                repository.getConversationById(conversationId)
+
+            val originalRecipientId =
+                conversation?.contactDeviceId ?: "BROADCAST"
+
             val packetUuid = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
 
-           val serverRecipient = when {
-    sessionPreferences.getUserRole()
-        ?.uppercase() == "FIELD_USER" -> "rescue_room"
+            val isRescueCommand =
+                conversationId.equals("conv_command", ignoreCase = true) ||
+                    originalRecipientId.equals("RL-GW-MAIN", ignoreCase = true) ||
+                    originalRecipientId.equals("rescue_room", ignoreCase = true) ||
+                    originalRecipientId.equals("BROADCAST", ignoreCase = true)
 
-    conversationId == "conv_command" -> "rescue_room"
+            val bleRecipientId = if (isRescueCommand) {
+                "BROADCAST"
+            } else {
+                originalRecipientId
+            }
 
-    recipientId == "RL-GW-MAIN" -> "rescue_room"
+            val serverRecipient = when {
+                sessionPreferences.getUserRole()
+                    ?.uppercase() == "FIELD_USER" -> "rescue_room"
 
-    recipientId == "BROADCAST" -> "rescue_room"
+                isRescueCommand -> "rescue_room"
 
-    else -> recipientId
-}
-            // Save message locally first.
+                else -> originalRecipientId
+            }
+
+            // The stable conversation marker is stored with the outgoing
+            // message when it is queued. The queue processor adds it to BLE.
+
+            Log.i(
+                "RescueLinkBLE",
+                "SEND MESSAGE: conversation=$conversationId, " +
+                    "originalRecipient=$originalRecipientId, " +
+                    "BLE recipient=$bleRecipientId"
+            )
+
             repository.insertMessage(
                 MessageEntity(
                     messageUuid = packetUuid,
                     conversationId = conversationId,
-                    recipientDeviceId = recipientId,
+                    recipientDeviceId = bleRecipientId,
                     senderName = currentUser.value?.name ?: "RescueLink User",
                     content = trimmed,
                     timestamp = now,
@@ -641,11 +760,11 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 )
             )
 
-            // Send to backend when connected.
-
-// Send to backend when connected.
             Log.d("MeshSocket", "SEND FUNCTION CALLED")
-            Log.d("MeshSocket", "SOCKET CONNECTED: ${SocketManager.isConnected()}")
+            Log.d(
+                "MeshSocket",
+                "SOCKET CONNECTED: ${SocketManager.isConnected()}"
+            )
             Log.d("MeshSocket", "RECIPIENT: $serverRecipient")
 
             if (SocketManager.isConnected()) {
@@ -655,7 +774,10 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     messageType = "CHAT",
                     clientMsgId = packetUuid
                 ) { success ->
-                    Log.d("MeshSocket", "SERVER ACK SUCCESS: $success")
+                    Log.d(
+                        "MeshSocket",
+                        "SERVER ACK SUCCESS: $success"
+                    )
 
                     if (success) {
                         viewModelScope.launch {
@@ -670,18 +792,15 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
             } else {
-                Log.e("MeshSocket", "MESSAGE NOT SENT: SOCKET DISCONNECTED")
+                Log.e(
+                    "MeshSocket",
+                    "MESSAGE NOT SENT: SOCKET DISCONNECTED"
+                )
             }
 
-
-            // Keep existing BLE store-and-forward.
             processStoreAndForwardQueue()
         }
     }
-
-
-
-
 
     fun sendSosAlert(
         category: String,
@@ -716,19 +835,25 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 hopPath = "Queued locally"
             )
 
-            val alertId = repository.insertSosAlert(initialAlert).toInt()
-            _activeSosProgress.value = initialAlert.copy(id = alertId)
-            android.util.Log.d(
+            val alertId =
+                repository.insertSosAlert(initialAlert).toInt()
+
+            _activeSosProgress.value =
+                initialAlert.copy(id = alertId)
+
+            Log.d(
                 "SOS_DEBUG",
-                "Offline=${isOfflineMode.value}, SocketConnected=${SocketManager.isConnected()}"
+                "Offline=${isOfflineMode.value}, " +
+                    "SocketConnected=${SocketManager.isConnected()}"
             )
-            // Send SOS to the website through Socket.IO.
+
             if (!isOfflineMode.value && SocketManager.isConnected()) {
                 val coordinateParts = coordinates.split(",")
                     .map { it.trim().toDoubleOrNull() }
 
                 SocketManager.sendMessage(
-                    content = "SOS | Category: $category | Priority: $priority | $sosDescription | Location: $locationLabel",
+                    content = "SOS | Category: $category | Priority: $priority | " +
+                        "$sosDescription | Location: $locationLabel",
                     recipient = "rescue_room",
                     messageType = "MEDICAL_REQUEST",
                     latitude = coordinateParts.getOrNull(0),
@@ -745,47 +870,52 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                             )
 
                             if (_activeSosProgress.value?.id == alertId) {
-                                _activeSosProgress.value = initialAlert.copy(
-                                    id = alertId,
-                                    deliveryStatus = DeliveryStatus.SERVER_SYNCED,
-                                    hopPath = "SOS received by backend gateway"
-                                )
+                                _activeSosProgress.value =
+                                    initialAlert.copy(
+                                        id = alertId,
+                                        deliveryStatus = DeliveryStatus.SERVER_SYNCED,
+                                        hopPath = "SOS received by backend gateway"
+                                    )
                             }
                         }
                     }
                 }
             }
 
-            // Preserve Bluetooth store-and-forward.
             processStoreAndForwardQueue()
         }
     }
 
-
     /**
-     * Real BLE store-and-forward queue processor:
-     * - Prioritizes pending SOS alerts ahead of ordinary messages.
-     * - Transfers only over real discovered BLE peers.
-     * - Marks Sent only when BLE GATT write succeeds, and Delivered ONLY on real BLE ACK.
-     * - Never fakes delivery or gateway responses when no BLE peer is available.
+     * BLE store-and-forward:
+     * - SOS alerts are sent before ordinary messages.
+     * - Transfers use discovered BLE peers.
+     * - A hop acknowledgement does not mean end-to-end delivery.
      */
     private suspend fun processStoreAndForwardQueue() {
         storeForwardMutex.withLock {
-            if (isOfflineMode.value || bleRadioState.value != BleRadioState.READY) {
+
+            if (bleRadioState.value != BleRadioState.READY) {
                 return
             }
+
             val activePeers = discoveredPeers.value.filter {
-                it.connectionState != com.example.data.mesh.BleConnectionState.DISCONNECTED
+                it.connectionState !=
+                    com.example.data.mesh.BleConnectionState.DISCONNECTED
             }
+
             if (activePeers.isEmpty()) {
                 return
             }
 
             val localSenderId = localPersistentDeviceId
-            val localSenderName = currentUser.value?.name ?: "RescueLink User"
+            val localSenderName =
+                currentUser.value?.name ?: "RescueLink User"
 
-            // 1. SOS Alerts first (ordered by priorityRank DESC, timestamp ASC)
+            // 1. SOS alerts first.
+
             val pendingSos = repository.getPendingSosAlerts()
+
             for (alert in pendingSos) {
                 val payload = BlePacketPayload(
                     id = alert.messageUuid,
@@ -800,22 +930,41 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     category = alert.category,
                     location = alert.locationLabel
                 )
+
                 val targetPeer = activePeers.first()
-                val result = meshManager.sendPacketToPeer(targetPeer.bleAddress, payload)
+
+                val result = meshManager.sendPacketToPeer(
+                    targetPeer.bleAddress,
+                    payload
+                )
+
                 val nextRetry = alert.retryCount + 1
 
-                // BLE ACK confirms only that the next phone received this hop.
-                // It does NOT prove that the final destination received the SOS.
                 val newStatus = when {
-                    result.ackReceived || result.transferred -> DeliveryStatus.FORWARDING
+                    result.ackReceived || result.transferred ->
+                        DeliveryStatus.FORWARDING
+
                     else -> DeliveryStatus.WAITING_FOR_NEARBY
                 }
+
                 val newHopPath = when {
-                    result.ackReceived -> "Next hop ${targetPeer.name} acknowledged; routing onward"
-                    result.transferred -> "Transferred to next hop ${targetPeer.name}"
-                    else -> "Queued locally (retry #$nextRetry)"
+                    result.ackReceived ->
+                        "Next hop ${targetPeer.name} acknowledged; routing onward"
+
+                    result.transferred ->
+                        "Transferred to next hop ${targetPeer.name}"
+
+                    else ->
+                        "Queued locally (retry #$nextRetry)"
                 }
-                repository.updateSosAlertDelivery(alert.id, newStatus, nextRetry, newHopPath)
+
+                repository.updateSosAlertDelivery(
+                    alert.id,
+                    newStatus,
+                    nextRetry,
+                    newHopPath
+                )
+
                 if (_activeSosProgress.value?.id == alert.id) {
                     _activeSosProgress.value = alert.copy(
                         deliveryStatus = newStatus,
@@ -825,9 +974,23 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
 
-            // 2. Ordinary Chat Messages
-            val pendingMessages = repository.getPendingOutboundMessages()
+            // 2. Ordinary chat messages.
+
+            val pendingMessages =
+                repository.getPendingOutboundMessages()
+
             for (msg in pendingMessages) {
+
+                // IMPORTANT FIX:
+                // Attach the Rescue Command conversation ID to the BLE packet.
+                // This ID is shared by all phones and is not the sender's ID.
+
+                val isRescueCommand =
+                    msg.conversationId.equals(
+                        "conv_command",
+                        ignoreCase = true
+                    )
+
                 val payload = BlePacketPayload(
                     id = msg.messageUuid,
                     type = "MSG",
@@ -837,27 +1000,59 @@ class RescueLinkViewModel(application: Application) : AndroidViewModel(applicati
                     priority = msg.priority,
                     ttl = 3,
                     timestamp = msg.timestamp,
-                    body = msg.content
+                    body = msg.content,
+                    conversationId = if (isRescueCommand) {
+                        "conv_command"
+                    } else {
+                        ""
+                    }
                 )
+
                 val targetPeer = activePeers.firstOrNull {
-                    it.id == msg.recipientDeviceId || it.bleAddress == msg.recipientDeviceId
+                    it.id == msg.recipientDeviceId ||
+                        it.bleAddress == msg.recipientDeviceId
                 } ?: activePeers.first()
-                val result = meshManager.sendPacketToPeer(targetPeer.bleAddress, payload)
+
+                Log.i(
+                    "RescueLinkBLE",
+                    "SENDING BLE MESSAGE: id=${msg.messageUuid}, " +
+                        "conversation=${payload.conversationId}, " +
+                        "recipient=${payload.recipientId}, " +
+                        "peer=${targetPeer.name}"
+                )
+
+                val result = meshManager.sendPacketToPeer(
+                    targetPeer.bleAddress,
+                    payload
+                )
+
                 val nextRetry = msg.retryCount + 1
 
-                // A BLE/GATT ACK is a hop acknowledgement, not an end-to-end
-                // delivery receipt. Keep the message in forwarding state until a
-                // destination-level ACK protocol is added.
                 val newStatus = when {
-                    result.ackReceived || result.transferred -> DeliveryStatus.FORWARDING
-                    else -> DeliveryStatus.WAITING_FOR_NEARBY
+                    result.ackReceived || result.transferred ->
+                        DeliveryStatus.FORWARDING
+
+                    else ->
+                        DeliveryStatus.WAITING_FOR_NEARBY
                 }
+
                 val newHopPath = when {
-                    result.ackReceived -> "Next hop ${targetPeer.name} acknowledged; routing onward"
-                    result.transferred -> "Transferred to next hop ${targetPeer.name}"
-                    else -> "Queued locally (retry #$nextRetry)"
+                    result.ackReceived ->
+                        "Next hop ${targetPeer.name} acknowledged; routing onward"
+
+                    result.transferred ->
+                        "Transferred to next hop ${targetPeer.name}"
+
+                    else ->
+                        "Queued locally (retry #$nextRetry)"
                 }
-                repository.updateMessageDelivery(msg.id, newStatus, nextRetry, newHopPath)
+
+                repository.updateMessageDelivery(
+                    msg.id,
+                    newStatus,
+                    nextRetry,
+                    newHopPath
+                )
             }
         }
     }
